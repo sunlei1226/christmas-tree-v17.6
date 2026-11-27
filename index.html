@@ -456,7 +456,7 @@ window.addEventListener('keydown', (e) => {
 
         function camHint() {
             switch (CAM_STATE) {
-                case 'live': return STATE.hand.detected ? ' · 手势识别中' : ' · 等待手势（20-30cm）';
+                case 'live': return STATE.hand.detected ? (' · ' + (STATE.hand.gesture || '手势识别中')) : ' · 未检测到手：靠近摄像头 20-30cm，手掌正对镜头';
                 case 'requesting': return ' · 摄像头连接中…';
                 case 'denied': return ' · 摄像头权限被拒：点『重试』';
                 case 'busy': return ' · 摄像头被其他页面占用：关掉后用『重试』';
@@ -546,7 +546,8 @@ window.addEventListener('keydown', (e) => {
         });
         function renderWebcamPreview(){const c=document.getElementById('webcam-canvas'),x=c.getContext('2d',{willReadFrequently:true});function d(){if(videoElement.readyState>=2)x.drawImage(videoElement,0,0,c.width,c.height);requestAnimationFrame(d)}d()}
         let lvt=-1,lastDetect=0;async function predictWebcam(){if(videoElement&&handLandmarker&&videoElement.readyState>=2&&videoElement.currentTime!==lvt){const now=performance.now();if(now-lastDetect>=(IS_MOBILE?70:33)){lastDetect=now;lvt=videoElement.currentTime;try{const r=handLandmarker.detectForVideo(videoElement,now);processGestures(r);refreshHint();document.getElementById('cam-status').classList.toggle('active',r.landmarks.length>0);}catch(e){console.warn(e);}}}requestAnimationFrame(predictWebcam);}
-        function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const thumb=lm[4],index=lm[8],wrist=lm[0],middle=lm[12];const pd=Math.hypot(thumb.x-index.x,thumb.y-index.y);const od=Math.hypot(middle.x-wrist.x,middle.y-wrist.y);if(STATE.mode==='FOCUS'){if(pd>0.1)setMode('SCATTER');return;}if(pd<0.05&&STATE.mode!=='FOCUS')triggerPhotoGrab();else if(od>0.4)setMode('SCATTER');else if(od<0.2)setMode('TREE');}else STATE.hand.detected=false;}
+function gestureOf(lm){const d=(a,b)=>Math.hypot(lm[a].x-lm[b].x,lm[a].y-lm[b].y);const palm=d(0,9)||1e-6;const tips=[[8,6],[12,10],[16,14],[20,18]];let up=0;const upTips=[];for(const t of tips){if(d(t[0],0)>d(t[1],0)*1.05){up++;upTips.push(t[0]);}}const pinch=d(4,8)/palm;if(up>=4)return{g:'TREE',label:'✋ 张开手掌 → 聚合'};if(up<=1)return{g:'SCATTER',label:'✊ 握拳 → 散开'};if(up===2&&upTips.indexOf(8)>=0&&upTips.indexOf(12)>=0)return{g:'GRAB',label:'✌ 比耶 → 抓照片'};if(pinch<0.32)return{g:'GRAB',label:'🤏 捏合 → 抓照片'};return{g:'NONE',label:'👋 已识别到手（张开或握拳试试）'};}
+function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const gs=gestureOf(lm);STATE.hand.gesture=gs.label;if(gs.g==='NONE'){window.__gLast=null;window.__gFrames=0;window.__gApplied=null;}else{if(gs.g===window.__gLast){window.__gFrames=(window.__gFrames||0)+1;}else{window.__gLast=gs.g;window.__gFrames=1;}if(window.__gFrames===3&&gs.g!==window.__gApplied){window.__gApplied=gs.g;if(gs.g==='GRAB')triggerPhotoGrab();else setMode(gs.g);}}}else{STATE.hand.detected=false;STATE.hand.gesture='';window.__gLast=null;window.__gFrames=0;window.__gApplied=null;}refreshHint();}
 
         window.setupEvents=()=>{
             window.addEventListener('resize',()=>{camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();renderer.setSize(window.innerWidth,window.innerHeight);composer.setSize(window.innerWidth,window.innerHeight)});
