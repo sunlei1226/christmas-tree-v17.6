@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Merry Christmas · 旋转圣诞树</title>
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Great+Vibes&display=swap" />
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #scene { opacity: 0; transition: opacity 1.2s ease; }
+  #scene.on { opacity: 1; }
+  .greet {
+    position: fixed; left: 2.6vw; top: 32%;
+    color: #fff; pointer-events: none; user-select: none;
+    font-family: 'Great Vibes', 'Monotype Corsiva', 'Segoe Script', 'KaiTi', '楷体', cursive;
+    line-height: 1.32;
+    text-shadow: 0 0 22px rgba(175,220,255,.45), 0 0 64px rgba(110,180,255,.22);
+  }
+  .greet .l1 { font-size: clamp(30px, 4.6vh, 70px); letter-spacing: .5px; }
+  .greet .l2 { font-size: clamp(18px, 2.5vh, 38px); opacity: .82; margin-top: .12em; letter-spacing: 1px; }
+  @media (max-aspect-ratio: 1/1) { .greet { top: 22%; left: 7vw; } }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div class="greet">
+  <div class="l1">Merry Christmas</div>
+  <div class="l2" id="greetSub">2026 · 平安喜乐</div>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  /* ==================== 可调参数（与 tree.py 对应） ==================== */
+  const CFG = {
+    TREE_POINTS:   50000,   // 树粒子（70% 螺旋灯带 + 30% 填充）
+    GROUND_POINTS:  4000,   // 地面光环（法阵盘子）
+    STAR_POINTS:    1200,   // 空中随场景旋转的小亮点
+    HEART_POINTS:   1000,   // 树顶 3D 爱心
+    SNOW2D_POINTS:    10,   // 前景 2D 大雪花
+    CAM_DIST:       13,     // 相机前后距离
+    CAM_HEIGHT:    6.0,     // 相机高度
+    PITCH:        -0.25,    // 负值 = 俯视
+    TREE_HEIGHT:   12.0,    // 树高
+    ROT_SPEED:     0.27,    // 旋转速度（弧度/秒，等价原版 0.0045/帧 @60fps）
+    BRIGHT:        1.00,    // 整体亮度
+    BLOOM:         0.10     // 辉光强度，设 0 可关闭（0 = 完全等同于原版 Pygame 的硬边粒子）
+  };
+
+  // 原版 Pygame 里第二行文字是 "647"（作者的个人备注），这里换成你自己的名字或祝福语
+  const SUBTITLE = '2026 · 平安喜乐';
+
+  /* ==================== 基础工具 ==================== */
+  const TAU = Math.PI * 2;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  function gauss(mu, sd) {
+    let u = 0;
+    while (u === 0) u = Math.random();
+    return mu + sd * Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * Math.random());
+  }
+
+  /* ==================== 粒子生成（逐段对照 tree.py） ==================== */
+  let X, Y, Z, R, G, B, total;
+
+  function buildPoints() {
+    const n = CFG.TREE_POINTS + CFG.GROUND_POINTS + CFG.STAR_POINTS + CFG.HEART_POINTS;
+    X = new Float32Array(n);
+    Y = new Float32Array(n);
+    Z = new Float32Array(n);
+    R = new Uint8Array(n);
+    G = new Uint8Array(n);
+    B = new Uint8Array(n);
+    let i = 0;
+    const add = (x, y, z, r, g, b) => {
+      X[i] = x; Y[i] = y; Z[i] = z;
+      R[i] = r; G[i] = g; B[i] = b; i++;
+    };
+    const TH = CFG.TREE_HEIGHT;
+
+    /* --- 树：70% 螺旋灯带（高度分布偏下，正弦做出树枝层次） --- */
+    const spiralN = Math.floor(CFG.TREE_POINTS * 0.7);
+    for (let k = 0; k < spiralN; k++) {
+      const u = Math.random();
+      const h = Math.pow(u, 1.6);
+      const y = TH * h + 0.2;
+      let baseR = Math.pow(1 - h, 1.1) * 3.2;
+      const wave = Math.max(0, Math.sin((h * 5.8 + 0.15) * TAU));
+      baseR *= 1 + 0.65 * wave;
+      const ang = u * 9 * TAU + rnd(-0.22, 0.22);
+      const r = baseR * rnd(0.85, 1.08);
+      let mid = Math.max(0.15, 1 - Math.abs(h - 0.55) * 1.5);
+      let gg = 155 + Math.round(90 * mid) + Math.round(rnd(-15, 20));
+      let bb = 185 + Math.round(70 * mid) + Math.round(rnd(-15, 35));
+      let rr = 255;
+      if (Math.random() < 0.08) {                       // 更亮的小灯
+        rr = 255;
+        gg = 255 - Math.round(rnd(0, 35));
+        bb = 230 + Math.round(rnd(0, 25));
+      }
+      add(Math.cos(ang) * r, y, Math.sin(ang) * r,
+          rr, Math.min(255, Math.max(0, gg)), Math.min(255, Math.max(0, bb)));
+    }
+
+    /* --- 树：30% 随机填充，让轮廓毛茸茸 --- */
+    const fillN = CFG.TREE_POINTS - spiralN;
+    for (let k = 0; k < fillN; k++) {
+      const h = Math.pow(Math.random(), 1.9);
+      const y = TH * h + 0.2 + rnd(-0.08, 0.08);
+      let baseR = Math.pow(1 - h, 1.1) * 4.3;
+      const wave = Math.max(0, Math.sin((h * 5.8 + 0.15) * TAU));
+      baseR *= 1 + 0.65 * wave;
+      const r = baseR * Math.sqrt(Math.random());
+      const ang = Math.random() * TAU;
+      add(Math.cos(ang) * r + rnd(-0.08, 0.08), y, Math.sin(ang) * r + rnd(-0.08, 0.08),
+          255, 165 + Math.round(Math.random() * 60), 190 + Math.round(Math.random() * 60));
+    }
+
+    /* --- 地面光环（法阵盘子） --- */
+    const rings = [4.6, 6.0, 7.4, 8.8, 10.2, 11.4];
+    for (let k = 0; k < CFG.GROUND_POINTS; k++) {
+      const r = gauss(rings[Math.floor(Math.random() * rings.length)], 0.3);
+      const th = Math.random() * TAU;
+      const c = Math.random() < 0.15 ? 235 + Math.round(Math.random() * 20)
+                                     : 190 + Math.round(Math.random() * 45);
+      add(Math.cos(th) * r, -0.25, Math.sin(th) * r, c, c, 255);
+    }
+
+    /* --- 空中 3D 小亮点 --- */
+    for (let k = 0; k < CFG.STAR_POINTS; k++) {
+      const base = 215 + Math.round(Math.random() * 40);
+      add(rnd(-18, 18), rnd(3, 18), rnd(-18, 18), base, base, 255);
+    }
+
+    /* --- 树顶 3D 爱心：2D 心形隐式方程采样 + z 抖动 --- */
+    const scaleH = 0.9;
+    let hn = 0;
+    while (hn < CFG.HEART_POINTS) {
+      const hx = rnd(-1.3, 1.3), hy = rnd(-1.4, 1.4);
+      const f = Math.pow(hx * hx + hy * hy - 1, 3) - hx * hx * hy * hy * hy;
+      if (f <= 0) {
+        const dist = Math.hypot(hx, hy);
+        const factor = Math.max(0.35, 1.15 - 0.5 * dist);
+        add(hx * scaleH * 0.8,
+            TH + 0.05 + (hy + 1) * scaleH * 0.5,
+            rnd(-0.18, 0.18),
+            255,
+            Math.max(120, Math.min(255, Math.round(130 * factor + 80))),
+            Math.max(120, Math.min(255, Math.round(190 * factor + 70))));
+        hn++;
+      }
+    }
+
+    /* --- 打乱顺序：便于按比例降级时密度仍均匀 --- */
+    for (let a = n - 1; a > 0; a--) {
+      const b = Math.floor(Math.random() * (a + 1));
+      let t;
+      t = X[a]; X[a] = X[b]; X[b] = t;
+      t = Y[a]; Y[a] = Y[b]; Y[b] = t;
+      t = Z[a]; Z[a] = Z[b]; Z[b] = t;
+      t = R[a]; R[a] = R[b]; R[b] = t;
+      t = G[a]; G[a] = G[b]; G[b] = t;
+      t = B[a]; B[a] = B[b]; B[b] = t;
+    }
+    total = n;
+  }
+
+  /* ==================== 粒子笔刷：实心圆（对应 pygame.draw.circle 的半径） ==================== */
+  const MAXK = 4;
+  const KERNELS = [];
+  function buildKernels() {
+    for (let s = 1; s <= MAXK; s++) {
+      const arr = [];
+      for (let dy = -s; dy <= s; dy++) {
+        for (let dx = -s; dx <= s; dx++) {
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= s * s + 0.35) arr.push(dx, dy);
+        }
+      }
+      KERNELS[s] = new Int8Array(arr);
+    }
+  }
+
+  /* ==================== 画布与缓冲 ==================== */
+  const main = document.getElementById('scene');
+  const ctx = main.getContext('2d');
+  let W = 0, H = 0;
+  let buf, bctx, bimg, bdata;
+  let bloom, bloomCtx, BW = 0, BH = 0;
+  const BLOOM_DIV = 4;
+
+  let flakes = [];
+  let angle = 0, ratio = 1, avgMs = 16, msAcc = 0, msN = 0;
+
+  function initSnow() {
+    flakes = [];
+    const scale = H / 900;
+    const spawn = () => ({
+      x: rnd(0, W),
+      y: rnd(-80 * scale, -10 * scale),
+      r: rnd(10, 16) * scale,
+      v: rnd(30, 45) * scale
+    });
+    for (let i = 0; i < CFG.SNOW2D_POINTS; i++) {
+      const f = spawn();
+      f.life = (H + 80 * scale - f.y) / f.v;
+      f.maxLife = f.life;
+      flakes.push(f);
+    }
+  }
+
+  function respawn(f) {
+    const scale = H / 900;
+    f.x = rnd(0, W);
+    f.y = rnd(-80 * scale, -10 * scale);
+    f.r = rnd(10, 16) * scale;
+    f.v = rnd(30, 45) * scale;
+    f.life = (H + 80 * scale - f.y) / f.v;
+    f.maxLife = f.life;
+  }
+
+  function resize() {
+    const cw = Math.max(320, window.innerWidth);
+    const ch = Math.max(240, window.innerHeight);
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // 限制内部像素总量，保证帧率
+    const cap = 2.4e6;
+    if (cw * ch * dpr * dpr > cap) dpr = Math.sqrt(cap / (cw * ch));
+    dpr = Math.max(dpr, 0.8);
+
+    W = Math.round(cw * dpr);
+    H = Math.round(ch * dpr);
+    main.width = W;
+    main.height = H;
+
+    buf = document.createElement('canvas');
+    buf.width = W;
+    buf.height = H;
+    bctx = buf.getContext('2d');
+    bimg = bctx.createImageData(W, H);
+    bdata = bimg.data;
+
+    BW = Math.max(2, Math.round(W / BLOOM_DIV));
+    BH = Math.max(2, Math.round(H / BLOOM_DIV));
+    bloom = document.createElement('canvas');
+    bloom.width = BW;
+    bloom.height = BH;
+    bloomCtx = bloom.getContext('2d');
+
+    initSnow();
+  }
+
+  /* ==================== 单帧渲染 ==================== */
+  function render(dt) {
+    const t0 = performance.now();
+
+    bdata.fill(0);
+
+    const cosA = Math.cos(angle), sinA = Math.sin(angle);
+    const cosP = Math.cos(CFG.PITCH), sinP = Math.sin(CFG.PITCH);
+    const fb = H * 0.63;
+    const hw = W * 0.5, hh = H * 0.5;
+    const camH = CFG.CAM_HEIGHT, camD = CFG.CAM_DIST;
+    const bright = CFG.BRIGHT;
+    const sizeScale = Math.max(1, H / 900);
+    const n = Math.min(total, Math.floor(total * ratio));
+    const data = bdata, Wn = W, Hn = H;
+
+    for (let i = 0; i < n; i++) {
+      const x = X[i], y = Y[i], z = Z[i];
+      const xz = x * cosA - z * sinA;
+      const zz = x * sinA + z * cosA;
+      const yp = y * cosP - zz * sinP - camH;
+      const zp = y * sinP + zz * cosP + camD;
+      if (zp <= 0.1) continue;
+
+      const f = fb / zp;
+      const sx = Math.round(hw + xz * f);
+      const sy = Math.round(hh - yp * f);
+      if (sx < -8 || sx >= Wn + 8 || sy < -8 || sy >= Hn + 8) continue;
+
+      let s = Math.floor(3.6 - zp * 0.13);
+      if (s < 1) s = 1;
+      else if (s > MAXK) s = MAXK;
+      s = Math.max(1, Math.min(MAXK, Math.round(s * sizeScale)));
+
+      const k = KERNELS[s];
+      const rr = R[i] * bright, gg = G[i] * bright, bb = B[i] * bright;
+
+      for (let j = 0; j < k.length; j += 2) {
+        const px = sx + k[j], py = sy + k[j + 1];
+        if (px < 0 || px >= Wn || py < 0 || py >= Hn) continue;
+        const o = (py * Wn + px) << 2;
+        // 不透明圆点、后写覆盖：与原版 Pygame 逐点绘制一致，密集处不会被累加成白块
+        data[o] = rr;
+        data[o + 1] = gg;
+        data[o + 2] = bb;
+        data[o + 3] = 255;
+      }
+    }
+
+    bctx.putImageData(bimg, 0, 0);
+
+    // 底色
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.filter = 'none';
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(buf, 0, 0);
+
+    // 辉光
+    if (CFG.BLOOM > 0 && bloom) {
+      bloomCtx.clearRect(0, 0, BW, BH);
+      bloomCtx.drawImage(buf, 0, 0, BW, BH);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = CFG.BLOOM;
+      ctx.filter = 'blur(' + Math.max(2, Math.round(H / 260)) + 'px)';
+      ctx.drawImage(bloom, 0, 0, W, H);
+      ctx.filter = 'none';
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    // 前景 2D 大雪花
+    const scale = H / 900;
+    for (let i = 0; i < flakes.length; i++) {
+      const fl = flakes[i];
+      const phase = fl.maxLife > 0 ? fl.life / fl.maxLife : 0;
+      const alpha = phase > 0.3 ? 1 : Math.max(0, phase / 0.3);
+      const radii = [1.3, 1.0, 0.75, 0.55, 0.45];
+      const wts = [1 / 20, 1 / 12, 1 / 6, 1 / 3, 1];
+      for (let j = 0; j < 5; j++) {
+        const a = alpha * wts[j];
+        if (a <= 0.004) continue;
+        ctx.globalAlpha = a;
+        ctx.beginPath();
+        ctx.arc(fl.x, fl.y, Math.max(1, fl.r * radii[j]), 0, TAU);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // 物理在下一次更新时处理
+      void scale;
+    }
+
+    const ms = performance.now() - t0;
+    msAcc += ms;
+    msN++;
+    if (msN >= 45) {
+      avgMs = msAcc / msN;
+      msAcc = 0;
+      msN = 0;
+      if (avgMs > 24 && ratio > 0.4) ratio = Math.max(0.4, ratio * 0.85);
+      else if (avgMs < 11 && ratio < 1) ratio = Math.min(1, ratio + 0.06);
+    }
+  }
+
+  function updateSnow(dt) {
+    for (let i = 0; i < flakes.length; i++) {
+      const f = flakes[i];
+      f.y += f.v * dt;
+      f.life -= dt;
+      if (f.life <= 0 || f.y > H + 50 * (H / 900)) respawn(f);
+    }
+  }
+
+  /* ==================== 主循环 ==================== */
+  let last = 0;
+  function loop(t) {
+    requestAnimationFrame(loop);
+    if (!last) last = t;
+    let dt = (t - last) / 1000;
+    last = t;
+    if (dt > 0.05) dt = 0.05;
+    angle += CFG.ROT_SPEED * dt;
+    updateSnow(dt);
+    render(dt);
+  }
+
+  /* ==================== 启动 ==================== */
+  const subEl = document.getElementById('greetSub');
+  if (subEl) subEl.textContent = SUBTITLE;
+
+  buildPoints();
+  buildKernels();
+  resize();
+  requestAnimationFrame(() => {
+    main.classList.add('on');
+    requestAnimationFrame(loop);
+  });
+
+  let rt = 0;
+  window.addEventListener('resize', function () {
+    clearTimeout(rt);
+    rt = setTimeout(resize, 150);
+  });
+})();
+</script>
+</body>
+</html>
